@@ -60,6 +60,7 @@ export interface AttemptRecord {
     legacyPassed: boolean | null;
     generatedPassed: boolean | null;
     rawResponseLength: number | null;
+    rawResponse: string | null;
     formatCleaned: boolean;
     modelVersion: string | null;
     contextTruncationSuspected: boolean;
@@ -324,6 +325,7 @@ export class RefactorPipeline {
             };
             record.rawResponseLength =
                 result.rawResponseLength ?? result.generatedCode.length;
+            record.rawResponse = result.rawResponse ?? null;
             record.formatCleaned = result.formatCleaned ?? false;
             record.modelVersion = result.modelVersion ?? null;
             record.contextTruncationSuspected =
@@ -362,11 +364,15 @@ export class RefactorPipeline {
                 record.stageResults.restoration = 'fail';
                 skipStagesAfter(record, 'Restoration');
                 record.stageDurationsMs.restoration = elapsed(restorationStarted);
+                // restoreJSX parses the response to find placeholders, so a response with a
+                // syntax error fails here before the Syntax step; keep it in the syntax category.
                 setAttemptFailure(
                     record,
                     'Restoration',
                     message,
-                    categorizeError('Restoration', message),
+                    error instanceof SyntaxError
+                        ? 'syntax'
+                        : categorizeError('Restoration', message),
                 );
                 attemptRecords.push(record);
                 lastError = attemptErrorFull;
@@ -456,7 +462,10 @@ export class RefactorPipeline {
                         ? `${step.name} verification failed:\n${outcome.errors.join('\n')}`
                         : `${step.name} verification infrastructure failed.`;
                     attemptErrorFull = message;
-                    const stageFailure = isInfrastructureFailure
+                    // A suite that fails to load because the generated module throws
+                    // (e.g. a ReferenceError at import time) is a model failure, not infrastructure.
+                    const stageFailure = isInfrastructureFailure &&
+                        !mentionsGeneratedModule(outcome.errors, generatedPath)
                         ? 'Infrastructure'
                         : stage;
                     setStageResult(record, stage, 'fail');
@@ -606,6 +615,7 @@ function createAttemptRecord(attempt: number): AttemptRecord {
         legacyPassed: null,
         generatedPassed: null,
         rawResponseLength: null,
+        rawResponse: null,
         formatCleaned: false,
         modelVersion: null,
         contextTruncationSuspected: false,
@@ -705,6 +715,11 @@ function skipStagesAfter(record: AttemptRecord, stage: FailureStage): void {
             record.stageResults[stageName] = 'skipped';
         }
     }
+}
+
+export function mentionsGeneratedModule(errors: string[], generatedPath: string): boolean {
+    const fileName = generatedPath.split(/[\\/]/).pop() ?? '';
+    return fileName !== '' && errors.some((error) => error.includes(fileName));
 }
 
 function isObviouslyNotCode(code: string): boolean {

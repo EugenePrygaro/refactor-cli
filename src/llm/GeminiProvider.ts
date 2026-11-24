@@ -82,6 +82,7 @@ export class GeminiProvider implements LLMProvider {
                 totalTokens: usage?.totalTokenCount ?? promptTokens + completionTokens,
             },
             rawResponseLength: rawContent.length,
+            rawResponse: rawContent,
             formatCleaned: cleaned.formatCleaned,
         };
     }

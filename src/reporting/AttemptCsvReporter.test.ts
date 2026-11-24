@@ -47,6 +47,7 @@ describe('AttemptCsvReporter', () => {
             legacyPassed: null,
             generatedPassed: null,
             rawResponseLength: 100,
+            rawResponse: null,
             formatCleaned: false,
             modelVersion: 'sha256:qwen-model',
             contextTruncationSuspected: true,

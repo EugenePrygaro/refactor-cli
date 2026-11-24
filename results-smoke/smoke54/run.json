@@ -1,0 +1,13 @@
+{
+  "runId": "smoke54",
+  "timestamp": "2026-11-22T19:19:29.676Z",
+  "gitCommit": "91bed7bf0ba23d476e8f5816190b724a9b10d8aa",
+  "provider": "openai",
+  "model": "gpt-5.4-mini",
+  "modelVersion": null,
+  "seed": null,
+  "temperature": 0.1,
+  "maxAttempts": 3,
+  "ollamaNumCtx": null,
+  "requestIntervalMs": 0
+}

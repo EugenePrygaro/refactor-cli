@@ -77,6 +77,7 @@ describe('OpenAIProvider', () => {
             modelVersion: 'gpt-4o-mini-2026-10-01',
             usage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
             rawResponseLength: 36,
+            rawResponse: expect.any(String),
             formatCleaned: true,
         });
     });

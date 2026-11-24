@@ -496,6 +496,88 @@ describe('RefactorPipeline', () => {
         expect(result.generatedCode).toContain('<div>Keep me</div>');
     });
 
+    it('categorizes an unparsable response with masked JSX as a syntax error', async () => {
+        const directory = await mkdtemp(path.join(process.cwd(), '.pipeline-test-'));
+        temporaryDirectories.push(directory);
+        const sourcePath = path.join(directory, 'LegacyComponent.tsx');
+        await writeFile(
+            sourcePath,
+            'class LegacyComponent extends React.Component { render() { return <div>Keep me</div>; } }',
+        );
+        let calls = 0;
+        const llm: LLMProvider = {
+            name: 'test',
+            providerName: 'openai',
+            modelName: 'test-model',
+            async refactorComponent() {
+                calls++;
+                return {
+                    generatedCode: calls === 1
+                        ? 'function Component() { const missing = ; return <JSX_MASK_0 />; }'
+                        : 'function Component() { return <JSX_MASK_0 />; }',
+                    usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+                };
+            },
+        };
+        const verificationStep: VerificationStep = {
+            name: 'Test',
+            async verify() {
+                return [];
+            },
+        };
+
+        const result = await new RefactorPipeline(llm, 2, [verificationStep])
+            .runWithAttempts(sourcePath, '', '');
+
+        expect(result.attemptCount).toBe(2);
+        expect(result.attempts[0]).toMatchObject({
+            failureStage: 'Restoration',
+            errorCategory: 'syntax',
+        });
+    });
+
+    it('treats a suite that fails because the generated module throws as a Test failure', async () => {
+        const directory = await mkdtemp(path.join(process.cwd(), '.pipeline-test-'));
+        temporaryDirectories.push(directory);
+        const sourcePath = path.join(directory, 'Source.tsx');
+        await writeFile(sourcePath, 'export const value = 1;');
+        const llm: LLMProvider = {
+            name: 'test',
+            providerName: 'openai',
+            modelName: 'test-model',
+            async refactorComponent() {
+                return {
+                    generatedCode: 'export const value = 1;',
+                    usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+                };
+            },
+        };
+        let calls = 0;
+        const verificationStep: VerificationStep = {
+            name: 'Test',
+            async verify() {
+                calls++;
+                if (calls > 1) {
+                    return [];
+                }
+                return {
+                    errors: [
+                        'Failed Suites 1\nReferenceError: mapDispatchToProps is not defined\n ❯ dataset/component-53/ModernComponent.tsx:383:3',
+                    ],
+                    infrastructureError: true,
+                };
+            },
+        };
+
+        const result = await new RefactorPipeline(llm, 2, [verificationStep])
+            .runWithAttempts(sourcePath, path.join(directory, 'ModernComponent.tsx'), '');
+
+        expect(result.attempts[0]).toMatchObject({
+            failureStage: 'Test',
+            errorCategory: 'not_defined_or_missing_import',
+        });
+    });
+
     it('records non-transient generation errors and continues to another attempt', async () => {
         const directory = await mkdtemp(path.join(process.cwd(), '.pipeline-test-'));
         temporaryDirectories.push(directory);

@@ -81,6 +81,7 @@ export class OllamaProvider implements LLMProvider {
                 totalTokens: promptTokens + completionTokens,
             },
             rawResponseLength: rawContent.length,
+            rawResponse: rawContent,
             formatCleaned: cleaned.formatCleaned,
             contextTruncationSuspected: promptTokens >= this.numCtx - 256,
         };

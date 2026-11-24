@@ -48,6 +48,7 @@ export class OpenAIProvider implements LLMProvider {
                     response.usage?.total_tokens ?? promptTokens + completionTokens,
             },
             rawResponseLength: rawContent.length,
+            rawResponse: rawContent,
             formatCleaned: cleaned.formatCleaned,
         };
     }

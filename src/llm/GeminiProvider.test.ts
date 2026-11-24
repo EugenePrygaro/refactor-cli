@@ -60,6 +60,7 @@ describe('GeminiProvider', () => {
                 totalTokens: 26,
             },
             rawResponseLength: 36,
+            rawResponse: expect.any(String),
             formatCleaned: true,
         });
         expect(mocks.generateContent).toHaveBeenCalledWith(

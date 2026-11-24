@@ -231,6 +231,7 @@ describe('runCli', () => {
                     generatedCode: 'export const answer = 42;',
                     modelVersion: 'test-model-version',
                     usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+                    rawResponse: '```tsx\nexport const answer = 42;\n```',
                 };
             },
         };
@@ -246,6 +247,9 @@ describe('runCli', () => {
         await expect(
             readFile(path.join(runPath, 'component-01', 'ModernCounter.tsx'), 'utf8'),
         ).resolves.toBe('export const answer = 42;');
+        await expect(
+            readFile(path.join(runPath, 'component-01', 'attempt-1.response.txt'), 'utf8'),
+        ).resolves.toBe('```tsx\nexport const answer = 42;\n```');
         const report = await readFile(path.join(runPath, 'report.csv'), 'utf8');
         expect(report).toContain('component-01');
         expect(report).toContain(',Success,');

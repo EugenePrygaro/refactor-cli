@@ -44,6 +44,25 @@ function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
+/** Saves each attempt's raw model output as attempt-N.response.txt for failure analysis. */
+async function writeAttemptResponses(
+    componentOutputDir: string,
+    records: AttemptRecord[],
+): Promise<void> {
+    const responses = records.filter((record) => record.rawResponse !== null);
+    if (responses.length === 0) {
+        return;
+    }
+    await mkdir(componentOutputDir, { recursive: true });
+    for (const record of responses) {
+        await writeFile(
+            path.join(componentOutputDir, `attempt-${record.attempt}.response.txt`),
+            record.rawResponse ?? '',
+            'utf8',
+        );
+    }
+}
+
 function getGitCommitHash(): string | null {
     try {
         return execFileSync('git', ['rev-parse', 'HEAD'], {
@@ -330,6 +349,7 @@ export async function runCli(
                     }
                 }
             }
+            await writeAttemptResponses(path.dirname(job.outputPath), attemptRecords);
         }
 
         await reporter.appendResult({

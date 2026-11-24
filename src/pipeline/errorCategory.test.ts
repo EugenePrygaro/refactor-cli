@@ -36,6 +36,11 @@ describe('categorizeError', () => {
         { category: 'test_runtime_error', stage: 'Test', message: 'TypeError: Cannot read properties of undefined' },
         { category: 'test_timeout', stage: 'Test', message: 'Test timed out in 5000ms' },
         {
+            category: 'other',
+            stage: 'Test',
+            message: 'Error: Expected ModalContent to export a React component.\n    at runWithTimeout (vitest/dist/chunks/run.js:3276:10)',
+        },
+        {
             category: 'legacy_contract_failed',
             stage: 'Infrastructure',
             message: 'legacy_contract_failed: shared legacy behavior failed',

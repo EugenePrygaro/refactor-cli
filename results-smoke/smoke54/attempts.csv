@@ -1,0 +1,7 @@
+component,model,attempt,stage_reached,failure_stage,error_category,error_message,error_message_full_length,model_version,context_truncation_suspected,prompt_tokens,completion_tokens,total_tokens,latency_ms,api_retries,tests_passed,tests_total,legacy_passed,generated_passed,raw_response_length,format_cleaned,stage_results,stage_durations_ms
+component-06,gpt-5.4-mini,1,Restoration,Restoration,rest_missing_mask,"JSX restoration failed:
+The LLM response omitted JSX placeholder ""JSX_MASK_0"".",78,gpt-5.4-mini-2026-03-17,false,1753,1686,3439,6141,0,,,,,7835,false,"{""restoration"":""fail"",""syntax"":""skipped"",""linter"":""skipped"",""test"":""skipped""}","{""restoration"":18,""syntax"":0,""linter"":0,""test"":0}"
+component-06,gpt-5.4-mini,2,Linter,Linter,hooks_deps,"Linter verification failed:
+181:8: error [react-hooks/exhaustive-deps]: React Hook useCallback has a missing dependency: 'userStatuses'. Either include it or remove the dependency array.",186,gpt-5.4-mini-2026-03-17,false,1793,1532,3325,4425,0,,,,,6947,false,"{""restoration"":""pass"",""syntax"":""pass"",""linter"":""fail"",""test"":""skipped""}","{""restoration"":20,""syntax"":11,""linter"":2419,""test"":0}"
+component-06,gpt-5.4-mini,3,Restoration,Restoration,rest_missing_mask,"JSX restoration failed:
+The LLM response omitted JSX placeholder ""JSX_MASK_0"".",78,gpt-5.4-mini-2026-03-17,false,1815,1782,3597,5004,0,,,,,8216,false,"{""restoration"":""fail"",""syntax"":""skipped"",""linter"":""skipped"",""test"":""skipped""}","{""restoration"":19,""syntax"":0,""linter"":0,""test"":0}"

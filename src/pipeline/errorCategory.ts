@@ -77,7 +77,8 @@ export function categorizeError(
     ) {
         return 'not_defined_or_missing_import';
     }
-    if (/timed? ?out|timeout|exceeded.*time limit/.test(text)) {
+    // Word boundaries keep Vitest stack frames such as "runWithTimeout" from matching.
+    if (/\btimed? ?out\b|\btimeout\b|exceeded.*time limit/.test(text)) {
         return 'test_timeout';
     }
     if (

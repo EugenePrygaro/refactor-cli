@@ -22,6 +22,8 @@ export interface RefactoringResult {
     generatedCode: string;
     usage: TokenUsage;
     rawResponseLength?: number;
+    /** Model output before cleanup, kept for failure analysis. */
+    rawResponse?: string;
     formatCleaned?: boolean;
     modelVersion?: string;
     contextTruncationSuspected?: boolean;

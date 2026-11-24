@@ -1,0 +1,225 @@
+import React, {useCallback, useEffect, useMemo, useRef, useState, type JSX} from 'react';
+import type {IntlShape, MessageDescriptor} from 'react-intl';
+import {defineMessage, injectIntl} from 'react-intl';
+import type {UserProfile} from '@mattermost/types/users';
+import type {RelationOneToOne} from '@mattermost/types/utilities';
+import type {ActionResult} from 'mattermost-redux/types/actions';
+import {filterProfilesStartingWithTerm} from 'mattermost-redux/utils/user_utils';
+import MultiSelect from 'components/multiselect/multiselect';
+import type {Value} from 'components/multiselect/multiselect';
+import Constants from 'utils/constants';
+import MultiSelectOption from './multiselect_option/multiselect_option';
+
+const USERS_PER_PAGE = 50;
+
+const MAX_SELECTABLE_VALUES = 256;
+
+type UserProfileValue = Value & UserProfile;
+
+export type Props = {
+    multilSelectKey: string;
+    userStatuses: RelationOneToOne<UserProfile, string>;
+    focusOnLoad?: boolean;
+
+    intl: IntlShape;
+
+    groupId?: string;
+
+    onSubmitCallback: (userProfiles?: UserProfile[]) => Promise<void>;
+    addUserCallback?: (userProfiles: UserProfile[]) => void;
+    deleteUserCallback?: (userProfiles: UserProfile[]) => void;
+
+    searchOptions?: any;
+
+    excludeUsers?: Record<string, UserProfileValue>;
+    includeUsers?: Record<string, UserProfileValue>;
+
+    profiles: UserProfileValue[];
+
+    savingEnabled: boolean;
+    saving: boolean;
+    buttonSubmitText?: string | MessageDescriptor;
+    buttonSubmitLoadingText?: string | MessageDescriptor;
+    backButtonClick?: () => void;
+    backButtonText?: string | MessageDescriptor;
+
+    actions: {
+        getProfiles: (page?: number, perPage?: number) => Promise<ActionResult>;
+        getProfilesNotInGroup: (groupId: string, page?: number, perPage?: number) => Promise<ActionResult>;
+        loadStatusesForProfilesList: (users: UserProfile[]) => void;
+        searchProfiles: (term: string, options: any) => Promise<ActionResult>;
+    };
+};
+
+export const AddUserToGroupMultiSelect = (props: Props): JSX.Element => {
+    const {
+        backButtonClick,
+        backButtonText,
+        focusOnLoad,
+        intl,
+        multilSelectKey,
+        saving,
+        savingEnabled,
+        userStatuses,
+    } = props;
+
+    const [values, setValues] = useState<UserProfileValue[]>([]);
+    const [term, setTerm] = useState('');
+    const [loadingUsers, setLoadingUsers] = useState(true);
+    const selectedItemRef = useRef<HTMLDivElement>(null);
+    const searchTimeoutId = useRef<number>(0);
+
+    useEffect(() => {
+        if (props.groupId) {
+            props.actions.getProfilesNotInGroup(props.groupId).then(() => {
+                setLoadingUsers(false);
+            });
+        } else {
+            props.actions.getProfiles().then(() => {
+                setLoadingUsers(false);
+            });
+        }
+
+        props.actions.loadStatusesForProfilesList(props.profiles);
+
+        return () => {
+            if (searchTimeoutId.current) {
+                clearTimeout(searchTimeoutId.current);
+            }
+        };
+    }, [props]);
+
+    const addValue = useCallback((value: UserProfileValue): void => {
+        setValues((currentValues) => {
+            const nextValues: UserProfileValue[] = Object.assign([], currentValues);
+            if (nextValues.indexOf(value) === -1) {
+                nextValues.push(value);
+            }
+
+            if (props.addUserCallback) {
+                props.addUserCallback(nextValues);
+            }
+
+            return nextValues;
+        });
+    }, [props]);
+
+    const handleDelete = useCallback((nextValues: UserProfileValue[]): void => {
+        if (props.deleteUserCallback) {
+            props.deleteUserCallback(nextValues);
+        }
+
+        setValues(nextValues);
+    }, [props]);
+
+    const handlePageChange = useCallback((page: number, prevPage: number): void => {
+        if (page > prevPage) {
+            setLoadingUsers(true);
+            if (props.groupId) {
+                props.actions.getProfilesNotInGroup(props.groupId, page + 1, USERS_PER_PAGE).then(() => {
+                    setLoadingUsers(false);
+                });
+            } else {
+                props.actions.getProfiles(page + 1, USERS_PER_PAGE).then(() => {
+                    setLoadingUsers(false);
+                });
+            }
+        }
+    }, [props]);
+
+    const handleSubmit = useCallback((): void => {
+        const userIds = values.map((v) => v.id);
+        if (userIds.length === 0) {
+            return;
+        }
+        props.onSubmitCallback(values);
+    }, [props, values]);
+
+    const search = useCallback((searchTerm: string): void => {
+        const nextTerm = searchTerm.trim();
+        clearTimeout(searchTimeoutId.current);
+        setTerm(nextTerm);
+
+        if (nextTerm) {
+            setLoadingUsers(true);
+            searchTimeoutId.current = window.setTimeout(
+                async () => {
+                    await props.actions.searchProfiles(nextTerm, props.searchOptions);
+                    setLoadingUsers(false);
+                },
+                Constants.SEARCH_TIMEOUT_MILLISECONDS,
+            );
+        }
+    }, [props]);
+
+    const renderAriaLabel = useCallback((option: UserProfileValue): string => {
+        if (!option) {
+            return '';
+        }
+        return option.username;
+    }, []);
+
+    const renderOption = useCallback((option: UserProfileValue, isSelected: boolean, onAdd: (user: UserProfileValue) => void, onMouseMove: (user: UserProfileValue) => void) => {
+        return (
+            <MultiSelectOption
+                key={option.id}
+                option={option}
+                isSelected={isSelected}
+                onAdd={onAdd}
+                onMouseMove={onMouseMove}
+                ariaLabel={renderAriaLabel(option)}
+            />
+        );
+    }, [renderAriaLabel]);
+
+    const buttonSubmitText = props.buttonSubmitText || defineMessage({id: 'multiselect.createGroup', defaultMessage: 'Create Group'});
+    const buttonSubmitLoadingText = props.buttonSubmitLoadingText || defineMessage({id: 'multiselect.creating', defaultMessage: 'Creating...'});
+
+    let users = filterProfilesStartingWithTerm(props.profiles, term).filter((user) => {
+        return user.delete_at === 0 &&
+            (props.excludeUsers !== undefined && !props.excludeUsers[user.id]);
+    }).map((user) => user as UserProfileValue);
+
+    if (props.includeUsers) {
+        const includeUsers = Object.values(props.includeUsers);
+        users = [...users, ...includeUsers];
+    }
+
+    let maxValues;
+    let numRemainingText = null;
+
+    if (values.length >= MAX_SELECTABLE_VALUES) {
+        maxValues = MAX_SELECTABLE_VALUES;
+        numRemainingText = defineMessage({id: 'multiselect.maxGroupMembers', defaultMessage: 'No more than 256 members can be added to a group at once.'});
+    }
+
+    return (
+        <MultiSelect
+            key={multilSelectKey}
+            users={users}
+            values={values}
+            loading={loadingUsers}
+            saving={saving}
+            savingEnabled={savingEnabled}
+            focusOnLoad={focusOnLoad}
+            intl={intl}
+            userStatuses={userStatuses}
+            selectedItemRef={selectedItemRef}
+            backButtonClick={backButtonClick}
+            backButtonText={backButtonText}
+            buttonSubmitText={buttonSubmitText}
+            buttonSubmitLoadingText={buttonSubmitLoadingText}
+            maxValues={maxValues}
+            numRemainingText={numRemainingText}
+            addValue={addValue}
+            handleDelete={handleDelete}
+            handlePageChange={handlePageChange}
+            handleSubmit={handleSubmit}
+            search={search}
+            renderOption={renderOption}
+            renderAriaLabel={renderAriaLabel}
+        />
+    );
+};
+
+export default injectIntl(AddUserToGroupMultiSelect);
