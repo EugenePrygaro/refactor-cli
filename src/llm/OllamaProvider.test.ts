@@ -2,11 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { OllamaProvider, getNativeOllamaUrl } from './OllamaProvider';
 
 describe('OllamaProvider', () => {
-    it('uses native chat and show APIs, records the digest, seed, usage, and truncation warning', async () => {
+    it('uses native chat and tags APIs, records the digest, seed, usage, and truncation warning', async () => {
         const fetcher = vi
             .fn<typeof fetch>()
             .mockResolvedValueOnce(
-                new Response(JSON.stringify({ digest: 'sha256:ollama-model-digest' })),
+                new Response(JSON.stringify({ models: [
+                    { name: 'llama3:8b', model: 'llama3:8b', digest: 'sha256:other' },
+                    { name: 'qwen2.5-coder:14b', model: 'qwen2.5-coder:14b', digest: 'sha256:ollama-model-digest' },
+                ] })),
             )
             .mockResolvedValueOnce(
                 new Response(
@@ -35,11 +38,9 @@ describe('OllamaProvider', () => {
 
         expect(fetcher).toHaveBeenCalledTimes(2);
         expect(fetcher.mock.calls[0][0]).toBe(
-            'https://colab.example/tunnel/api/show',
+            'https://colab.example/tunnel/api/tags',
         );
-        expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({
-            model: 'qwen2.5-coder:14b',
-        });
+        expect(fetcher.mock.calls[0][1]?.method).toBe('GET');
         expect(fetcher.mock.calls[1][0]).toBe(
             'https://colab.example/tunnel/api/chat',
         );
@@ -68,7 +69,7 @@ describe('OllamaProvider', () => {
         const fetcher = vi
             .fn<typeof fetch>()
             .mockResolvedValueOnce(
-                new Response(JSON.stringify({ digest: 'sha256:digest' })),
+                new Response(JSON.stringify({ models: [{ name: 'qwen-test:latest', model: 'qwen-test:latest', digest: 'sha256:digest' }] })),
             )
             .mockResolvedValueOnce(
                 new Response(
@@ -106,7 +107,7 @@ describe('OllamaProvider', () => {
 
     it('caches the model digest request', async () => {
         const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
-            new Response(JSON.stringify({ digest: 'sha256:cached' })),
+            new Response(JSON.stringify({ models: [{ name: 'qwen-test:latest', model: 'qwen-test:latest', digest: 'sha256:cached' }] })),
         );
         const provider = new OllamaProvider(
             'http://localhost:11434/v1',
@@ -119,5 +120,16 @@ describe('OllamaProvider', () => {
         await expect(provider.getModelVersion()).resolves.toBe('sha256:cached');
         await expect(provider.getModelVersion()).resolves.toBe('sha256:cached');
         expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails clearly when the model is not listed by /api/tags', async () => {
+        const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+            new Response(JSON.stringify({ models: [{ name: 'llama3:8b', model: 'llama3:8b', digest: 'sha256:x' }] })),
+        );
+        const provider = new OllamaProvider('http://localhost:11434', 'qwen2.5-coder:7b', 32_768, undefined, fetcher);
+
+        await expect(provider.getModelVersion()).rejects.toThrow(
+            'Ollama /api/tags does not list a digest for model "qwen2.5-coder:7b"',
+        );
     });
 });

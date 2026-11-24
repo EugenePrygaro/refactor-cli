@@ -12,8 +12,8 @@ interface OllamaChatResponse {
     error?: string;
 }
 
-interface OllamaShowResponse {
-    digest?: string;
+interface OllamaTagsResponse {
+    models?: { name?: string; model?: string; digest?: string }[];
     error?: string;
 }
 
@@ -23,7 +23,7 @@ export class OllamaProvider implements LLMProvider {
     readonly name: string;
     readonly providerName = 'ollama';
     private readonly chatUrl: string;
-    private readonly showUrl: string;
+    private readonly tagsUrl: string;
     private modelVersionPromise?: Promise<string>;
 
     constructor(
@@ -37,7 +37,7 @@ export class OllamaProvider implements LLMProvider {
             throw new RangeError('OLLAMA_NUM_CTX must be an integer greater than 256.');
         }
         this.chatUrl = getNativeOllamaUrl(baseUrl, '/api/chat');
-        this.showUrl = getNativeOllamaUrl(baseUrl, '/api/show');
+        this.tagsUrl = getNativeOllamaUrl(baseUrl, '/api/tags');
         this.name = `ollama (${modelName})`;
     }
 
@@ -87,22 +87,26 @@ export class OllamaProvider implements LLMProvider {
         };
     }
 
+    /** Reads the model digest from /api/tags; /api/show does not return it in current Ollama versions. */
     private async fetchModelVersion(): Promise<string> {
-        const response = await this.fetcher(this.showUrl, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ model: this.modelName }),
-        });
-        const result = await readOllamaResponse<OllamaShowResponse>(
+        const response = await this.fetcher(this.tagsUrl, { method: 'GET' });
+        const result = await readOllamaResponse<OllamaTagsResponse>(
             response,
-            'show',
+            'tags',
         );
-        if (!result.digest) {
+        const wanted = new Set([this.modelName]);
+        if (!this.modelName.includes(':')) {
+            wanted.add(`${this.modelName}:latest`);
+        }
+        const entry = (result.models ?? []).find(
+            (model) => wanted.has(model.name ?? '') || wanted.has(model.model ?? ''),
+        );
+        if (!entry?.digest) {
             throw new Error(
-                `Ollama /api/show response for "${this.modelName}" did not include a model digest.`,
+                `Ollama /api/tags does not list a digest for model "${this.modelName}". Pull the model first.`,
             );
         }
-        return result.digest;
+        return entry.digest;
     }
 }
 
@@ -133,7 +137,7 @@ function getOllamaNumCtx(): number {
 
 async function readOllamaResponse<T extends { error?: string }>(
     response: Response,
-    operation: 'chat' | 'show',
+    operation: 'chat' | 'tags',
 ): Promise<T> {
     if (!response.ok) {
         throw new Error(
