@@ -6,6 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 from analyze import (
+    build_component_stability,
     build_rq1,
     build_rq2,
     build_rq3,
@@ -13,6 +14,7 @@ from analyze import (
     load_runs,
     merge_runs,
     prepare_data,
+    rerun_groups,
 )
 
 
@@ -161,6 +163,72 @@ class AnalysisTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             merge_runs(reports, attempts)
+
+    def test_rerun_groups_attach_reruns_only_to_a_loaded_base_run(self) -> None:
+        groups = rerun_groups(
+            ["gemini-full", "gemini-full-rerun", "gemini-full-r2", "orphan-rerun"]
+        )
+
+        self.assertEqual(groups["gemini-full-rerun"], "gemini-full")
+        self.assertEqual(groups["gemini-full"], "gemini-full")
+        self.assertEqual(groups["gemini-full-r2"], "gemini-full-r2")
+        self.assertEqual(groups["orphan-rerun"], "orphan-rerun")
+
+    def test_reruns_merge_into_their_repetition_and_repetitions_stay_apart(self) -> None:
+        reports, attempts = self._with_rerun("component-03")
+        reports.loc[reports["run_id"] == "run-b", "run_id"] = "run-a-rerun"
+        attempts.loc[attempts["run_id"] == "run-b", "run_id"] = "run-a-rerun"
+        second = self.reports.assign(run_id="run-c")
+        second["status"] = second["status"].str.lower()
+        second.loc[second["component"] == "component-03", "status"] = "fail"
+        reports = pd.concat([reports, second], ignore_index=True)
+        attempts = pd.concat(
+            [
+                attempts,
+                self.attempts.assign(run_id="run-c"),
+                pd.DataFrame(
+                    [{"run_id": "run-c", "model": "qwen", "component": "component-03",
+                      "attempt": 1, "failure_stage": "Test",
+                      "error_category": "test_assertion"}]
+                ),
+            ],
+            ignore_index=True,
+        )
+
+        groups = rerun_groups(reports["run_id"])
+        merged_reports, merged_attempts = merge_runs(reports, attempts, groups)
+        _, _, successes = prepare_data(merged_reports, merged_attempts)
+        summary, per_run = build_rq1(successes)
+        stability = build_component_stability(successes)
+
+        self.assertEqual(set(per_run["run_id"]), {"run-a", "run-c"})
+        final = summary.loc[summary["attempt"] == 3].iloc[0]
+        self.assertEqual(final["runs_n"], 2)
+        self.assertAlmostEqual(final["success_rate_mean"], (1.0 + 2 / 3) / 2)
+        row = stability.loc[stability["component"] == "component-03"].iloc[0]
+        self.assertEqual(row["runs_n"], 2)
+        self.assertEqual(row["successes_n"], 1)
+        self.assertEqual(row["success_attempts"], "2 -")
+
+    def test_rq2_counts_a_component_converted_in_several_runs_once(self) -> None:
+        reports = pd.DataFrame(
+            [
+                {"run_id": run_id, "model": "qwen", "component": "component-01",
+                 "status": "success", "before_cyclomatic_complexity": 8,
+                 "after_cyclomatic_complexity": after}
+                for run_id, after in (("run-a", 4), ("run-b", 6))
+            ]
+        )
+
+        pooled = build_rq2(reports)
+        by_run = build_rq2(reports, by_run=True)
+
+        cc = pooled.loc[pooled["metric"] == "CC"].iloc[0]
+        self.assertEqual(cc["n"], 1)
+        self.assertEqual(cc["after_mean"], 5)
+        cc_runs = by_run.loc[by_run["metric"] == "CC"].set_index("run_id")
+        self.assertEqual(cc_runs.loc["run-a", "after_mean"], 4)
+        self.assertEqual(cc_runs.loc["run-b", "after_mean"], 6)
 
     def test_excluded_statuses_do_not_affect_success_rates(self) -> None:
         reports, attempts, successes = prepare_data(self.reports, self.attempts)

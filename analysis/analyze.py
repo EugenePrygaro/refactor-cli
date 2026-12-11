@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import matplotlib
 
@@ -83,38 +84,87 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--merge-runs",
         action="store_true",
         help=(
-            "Treat all given run directories of the same model as one run, e.g. a main run "
-            "plus a re-run of its Invalid components. Without it, each directory is a "
-            "separate repetition and RQ1 averages their success rates."
+            "Treat all given run directories of the same model as one run. Without it, a "
+            "directory named <run>-rerun (a re-run of the Invalid components of <run>) is "
+            "merged into <run>, and every other directory is a separate repetition whose "
+            "success rates RQ1 averages."
         ),
     )
     return parser.parse_args(argv)
 
 
+RERUN_SUFFIX = re.compile(r"^(?P<base>.+)-rerun\d*$")
+
+
+def rerun_groups(run_ids: Iterable[str]) -> dict[str, str]:
+    """Map each run id to the repetition it belongs to.
+
+    A directory named <run>-rerun (or <run>-rerun2, ...) re-runs the Invalid components of
+    <run>, so it belongs to <run> when that run was loaded too; every other run is its own
+    repetition.
+    """
+    ids = set(run_ids)
+    groups: dict[str, str] = {}
+    for run_id in ids:
+        match = RERUN_SUFFIX.match(run_id)
+        groups[run_id] = (
+            match.group("base") if match and match.group("base") in ids else run_id
+        )
+    return groups
+
+
 def merge_runs(
-    reports: pd.DataFrame, attempts: pd.DataFrame
+    reports: pd.DataFrame,
+    attempts: pd.DataFrame,
+    groups: dict[str, str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Combine several run directories per model into one logical run.
+    """Combine run directories into logical runs.
+
+    Without groups, all directories of a model become one run. With groups (run id ->
+    repetition id, see rerun_groups), each repetition becomes one run.
 
     Only attempts of evaluated (Success/Fail) rows are kept, so attempts from a run where a
     component was Invalid do not leak into the merged run. A component evaluated in more
-    than one directory would be counted twice, so that is rejected.
+    than one directory of the same logical run would be counted twice, so that is rejected.
     """
     keys = ["run_id", "model", "component"]
-    evaluated = reports.loc[reports["status"].isin(ELIGIBLE_STATUSES), keys]
-    duplicated = evaluated.duplicated(["model", "component"], keep=False)
+    if groups is None:
+        joined = reports.groupby("model")["run_id"].agg(
+            lambda ids: "+".join(sorted(set(ids)))
+        )
+        target = {
+            (row.run_id, row.model): joined[row.model]
+            for row in reports[["run_id", "model"]].drop_duplicates().itertuples()
+        }
+    else:
+        target = {
+            (row.run_id, row.model): groups.get(row.run_id, row.run_id)
+            for row in reports[["run_id", "model"]].drop_duplicates().itertuples()
+        }
+
+    def logical_ids(frame: pd.DataFrame) -> pd.Series:
+        return pd.Series(
+            [target.get((r, m), r) for r, m in zip(frame["run_id"], frame["model"])],
+            index=frame.index,
+            dtype="object",
+        )
+
+    evaluated = reports.loc[reports["status"].isin(ELIGIBLE_STATUSES), keys].copy()
+    evaluated["logical_run"] = logical_ids(evaluated)
+    duplicated = evaluated.duplicated(["logical_run", "model", "component"], keep=False)
     if duplicated.any():
-        pairs = evaluated.loc[duplicated, ["model", "component"]].drop_duplicates()
-        listed = ", ".join(f"{row.model}/{row.component}" for row in pairs.itertuples())
+        pairs = evaluated.loc[
+            duplicated, ["logical_run", "model", "component"]
+        ].drop_duplicates()
+        listed = ", ".join(
+            f"{row.logical_run}/{row.model}/{row.component}" for row in pairs.itertuples()
+        )
         raise ValueError(
             f"Cannot merge runs: components evaluated in more than one run: {listed}"
         )
-    attempts = attempts.merge(evaluated.drop_duplicates(), on=keys, how="inner")
-    merged_ids = reports.groupby("model")["run_id"].agg(
-        lambda ids: "+".join(sorted(set(ids)))
-    )
-    reports = reports.assign(run_id=reports["model"].map(merged_ids))
-    attempts = attempts.assign(run_id=attempts["model"].map(merged_ids))
+    attempts = attempts.merge(evaluated[keys].drop_duplicates(), on=keys, how="inner")
+    reports = reports.assign(run_id=logical_ids(reports))
+    attempts = attempts.assign(run_id=logical_ids(attempts))
     return reports, attempts
 
 
@@ -301,7 +351,48 @@ def build_rq1(success_attempts: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFram
     return summary[columns], per_run
 
 
-def build_rq2(reports: pd.DataFrame) -> pd.DataFrame:
+def build_component_stability(success_attempts: pd.DataFrame) -> pd.DataFrame:
+    """Per model and component: in how many repetitions it was converted, and on which attempt."""
+    columns = [
+        "model",
+        "component",
+        "runs_n",
+        "successes_n",
+        "success_rate",
+        "success_attempts",
+    ]
+    if success_attempts.empty:
+        return pd.DataFrame(columns=columns)
+    rows: list[dict[str, Any]] = []
+    for (model, component), group in success_attempts.groupby(
+        ["model", "component"], dropna=False
+    ):
+        group = group.sort_values("run_id")
+        attempts = [
+            str(int(value)) if pd.notna(value) else "-"
+            for value in group["success_attempt"]
+        ]
+        successes = int(group["success_attempt"].notna().sum())
+        rows.append(
+            {
+                "model": model,
+                "component": component,
+                "runs_n": len(group),
+                "successes_n": successes,
+                "success_rate": successes / len(group),
+                "success_attempts": " ".join(attempts),
+            }
+        )
+    return pd.DataFrame(rows, columns=columns)
+
+
+def build_rq2(reports: pd.DataFrame, by_run: bool = False) -> pd.DataFrame:
+    """Before/after metrics of converted components, compared with the Wilcoxon test.
+
+    A component converted in several repetitions enters the test once: its "after" value is
+    the mean over the repetitions in which it was converted (the "before" value is the same
+    in every repetition). With by_run, each repetition is tested separately instead.
+    """
     columns = [
         "model",
         "metric",
@@ -312,20 +403,30 @@ def build_rq2(reports: pd.DataFrame) -> pd.DataFrame:
         "wilcoxon_p_value",
         "n",
     ]
+    if by_run:
+        columns = ["run_id", *columns]
     successful = reports.loc[reports["status"] == "success"]
+    group_keys = ["model", "run_id"] if by_run else ["model"]
     rows: list[dict[str, Any]] = []
-    for model, group in successful.groupby("model", dropna=False):
+    for key, group in successful.groupby(group_keys, dropna=False):
+        key = key if isinstance(key, tuple) else (key,)
+        model = key[0]
+        run_id = key[1] if by_run else None
         for metric, label in METRICS.items():
-            before = pd.to_numeric(
-                group.get(f"before_{metric}", pd.Series(index=group.index, dtype=float)),
-                errors="coerce",
-            )
-            after = pd.to_numeric(
-                group.get(f"after_{metric}", pd.Series(index=group.index, dtype=float)),
-                errors="coerce",
-            )
-            paired = pd.concat([before, after], axis=1).dropna()
-            paired.columns = ["before", "after"]
+            pairs = pd.DataFrame(
+                {
+                    "component": group["component"],
+                    "before": pd.to_numeric(
+                        group.get(f"before_{metric}", pd.Series(index=group.index, dtype=float)),
+                        errors="coerce",
+                    ),
+                    "after": pd.to_numeric(
+                        group.get(f"after_{metric}", pd.Series(index=group.index, dtype=float)),
+                        errors="coerce",
+                    ),
+                }
+            ).dropna()
+            paired = pairs.groupby("component")[["before", "after"]].mean()
             n = len(paired)
             p_value = np.nan
             if n:
@@ -345,6 +446,7 @@ def build_rq2(reports: pd.DataFrame) -> pd.DataFrame:
                         raise
             rows.append(
                 {
+                    **({"run_id": run_id} if by_run else {}),
                     "model": model,
                     "metric": label,
                     "before_mean": paired["before"].mean() if n else np.nan,
@@ -449,15 +551,23 @@ def build_rq3(
         )
     summary = token_summary.merge(eta, on="model", how="outer")
 
-    success_histogram = (
-        success_attempts.loc[success_attempts["success_attempt"].notna()]
-        .groupby(["model", "success_attempt"])
-        .size()
-        .rename("components")
-        .reset_index()
-        if not success_attempts.empty
-        else pd.DataFrame(columns=["model", "success_attempt", "components"])
-    )
+    if success_attempts.empty:
+        success_histogram = pd.DataFrame(
+            columns=["model", "success_attempt", "components", "runs_n", "components_per_run"]
+        )
+    else:
+        runs_per_model = success_attempts.groupby("model")["run_id"].nunique()
+        success_histogram = (
+            success_attempts.loc[success_attempts["success_attempt"].notna()]
+            .groupby(["model", "success_attempt"])
+            .size()
+            .rename("components")
+            .reset_index()
+        )
+        success_histogram["runs_n"] = success_histogram["model"].map(runs_per_model)
+        success_histogram["components_per_run"] = (
+            success_histogram["components"] / success_histogram["runs_n"]
+        )
     return component_tokens[component_columns], summary, success_histogram
 
 
@@ -466,6 +576,7 @@ def build_rq4(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     summary_columns = [
         "model",
+        "runs_n",
         "eligible_components",
         "one_pass_success_rate",
         "final_success_rate",
@@ -477,6 +588,7 @@ def build_rq4(
         summary_rows.append(
             {
                 "model": model,
+                "runs_n": group["run_id"].nunique(),
                 "eligible_components": len(group),
                 "one_pass_success_rate": (
                     group.loc[successful, "attempts"].eq(1).sum() / len(group)
@@ -516,8 +628,17 @@ def build_rq4(
     return summary, distribution
 
 
-def save_rq1(summary: pd.DataFrame, out: Path) -> None:
+def save_rq1(
+    summary: pd.DataFrame,
+    out: Path,
+    per_run: pd.DataFrame | None = None,
+    stability: pd.DataFrame | None = None,
+) -> None:
     summary.to_csv(out / "rq1_success_by_attempt.csv", index=False)
+    if per_run is not None:
+        per_run.to_csv(out / "rq1_success_by_run.csv", index=False)
+    if stability is not None:
+        stability.to_csv(out / "rq1_component_stability.csv", index=False)
     fig, axis = plt.subplots(figsize=(8, 5))
     for model, group in summary.groupby("model", dropna=False):
         group = group.sort_values("attempt")
@@ -543,8 +664,15 @@ def save_rq1(summary: pd.DataFrame, out: Path) -> None:
     plt.close(fig)
 
 
-def save_rq2(summary: pd.DataFrame, reports: pd.DataFrame, out: Path) -> None:
+def save_rq2(
+    summary: pd.DataFrame,
+    reports: pd.DataFrame,
+    out: Path,
+    by_run: pd.DataFrame | None = None,
+) -> None:
     summary.to_csv(out / "rq2_metric_comparison.csv", index=False)
+    if by_run is not None:
+        by_run.to_csv(out / "rq2_metric_comparison_by_run.csv", index=False)
     successful = reports.loc[reports["status"] == "success"]
     fig, axes = plt.subplots(2, 3, figsize=(15, 9))
     for axis, (metric, label) in zip(axes.flat, METRICS.items()):
@@ -578,11 +706,11 @@ def save_rq3(
     fig, axes = plt.subplots(1, 3, figsize=(17, 5))
     if not success_histogram.empty:
         pivot = success_histogram.pivot(
-            index="model", columns="success_attempt", values="components"
+            index="model", columns="success_attempt", values="components_per_run"
         ).fillna(0)
         pivot = pivot.reindex(columns=[1, 2, 3], fill_value=0)
         pivot.plot(kind="bar", ax=axes[0])
-        axes[0].set_ylabel("Successful components")
+        axes[0].set_ylabel("Successful components (mean per run)")
         axes[0].set_xlabel("")
         axes[0].legend(title="Success attempt")
     else:
@@ -657,19 +785,28 @@ def run_analysis(
     reports, attempts = load_runs(run_dirs)
     if merge:
         reports, attempts = merge_runs(reports, attempts)
+    else:
+        groups = rerun_groups(reports["run_id"].dropna().astype(str))
+        reruns = {run_id: base for run_id, base in groups.items() if run_id != base}
+        if reruns:
+            for run_id, base in sorted(reruns.items()):
+                print(f"Merging re-run {run_id} into {base}")
+            reports, attempts = merge_runs(reports, attempts, groups)
     eligible_reports, eligible_attempts, success_attempts = prepare_data(
         reports, attempts
     )
-    rq1, _ = build_rq1(success_attempts)
+    rq1, rq1_per_run = build_rq1(success_attempts)
+    stability = build_component_stability(success_attempts)
     rq2 = build_rq2(eligible_reports)
+    rq2_by_run = build_rq2(eligible_reports, by_run=True)
     rq3_components, rq3_summary, rq3_histogram = build_rq3(
         eligible_attempts, success_attempts, token_csv, class_components(reports)
     )
     rq4_summary, rq4_distribution = build_rq4(
         eligible_reports, eligible_attempts
     )
-    save_rq1(rq1, output_dir)
-    save_rq2(rq2, eligible_reports, output_dir)
+    save_rq1(rq1, output_dir, rq1_per_run, stability)
+    save_rq2(rq2, eligible_reports, output_dir, rq2_by_run)
     save_rq3(rq3_components, rq3_summary, rq3_histogram, output_dir)
     save_rq4(rq4_summary, rq4_distribution, output_dir)
     print(f"Analyzed {len(run_dirs)} run(s); outputs written to {output_dir}")
